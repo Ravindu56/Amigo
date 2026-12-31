@@ -62,7 +62,7 @@ exports.getMyMeetings = async (req, res) => {
         status: { [Op.in]: ['scheduled', 'ongoing'] },
       },
       include: [{ model: User, as: 'host', attributes: ['id', 'fullName', 'email', 'avatar'] }],
-      order: [['scheduledAt', 'ASC']],
+      order: [['scheduledAt', 'ASC NULLS FIRST']], // live instant meetings first
     });
     res.json(meetings);
   } catch (err) {

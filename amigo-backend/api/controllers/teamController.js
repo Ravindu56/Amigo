@@ -2,6 +2,7 @@ const db = require('../models');
 const Team       = db.teams;
 const TeamMember = db.teamMembers;
 const User       = db.users;
+const normalizeEmail = require('../../utils/normalizeEmail');
 
 // ── 1. GET all teams user belongs to ─────────────────────────────────────
 // GET /api/teams
@@ -60,7 +61,7 @@ exports.createTeam = async (req, res) => {
 // POST /api/teams/:teamId/members
 exports.addMember = async (req, res) => {
   try {
-    const { email } = req.body;
+    const email = normalizeEmail(req.body.email);
     const team = await Team.findByPk(req.params.teamId);
     if (!team) return res.status(404).json({ message: 'Team not found' });
     if (team.createdBy !== req.user.id)

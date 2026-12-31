@@ -2,6 +2,7 @@ const db = require('../models');
 const User = db.users;
 const bcrypt = require('bcryptjs');
 const generateToken = require('../../utils/generateToken');
+const normalizeEmail = require('../../utils/normalizeEmail');
 
 // --- HELPER: Generate Unique 9-Digit PMI ---
 const generateUniquePMI = async () => {
@@ -18,7 +19,8 @@ const generateUniquePMI = async () => {
 // --- 1. REGISTER ---
 exports.registerUser = async (req, res) => {
   try {
-    const { fullName, email, password } = req.body;
+    const { fullName, password } = req.body;
+    const email = normalizeEmail(req.body.email);
 
     if (!fullName || !email || !password) {
       return res.status(400).json({ message: 'All fields are required' });
@@ -51,7 +53,8 @@ exports.registerUser = async (req, res) => {
 // --- 2. LOGIN ---
 exports.authUser = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { password } = req.body;
+    const email = normalizeEmail(req.body.email);
 
     if (!email || !password) {
       return res.status(400).json({ message: 'Email and password are required' });

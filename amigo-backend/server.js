@@ -67,8 +67,9 @@ const io = new Server(server, {
 attachSignaling(io);
 
 // ── Database sync + Server start ──────────────────────────────────────────
-db.sequelize.sync({ alter: true })
-  .then(() => console.log('✅ Database synced (alter mode).'))
+// Creates missing tables only. Changes to existing columns need a migration.
+db.sequelize.sync()
+  .then(() => console.log('✅ Database synced.'))
   .catch(err => console.error('❌ DB sync failed:', err.message));
 
 const PORT = process.env.PORT || 5000;
