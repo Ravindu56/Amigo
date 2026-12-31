@@ -125,7 +125,8 @@ See [`amigo-backend/.env.example`](amigo-backend/.env.example) and [`amigo-front
 
 | Variable | Where | Description |
 |---|---|---|
-| `DATABASE_URL` | backend | PostgreSQL connection string |
+| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | backend | PostgreSQL connection |
+| `DB_SSL` | backend | `false` for local Postgres without SSL |
 | `JWT_SECRET` | backend | Secret key for signing JWTs |
 | `FRONTEND_URL` | backend | Allowed CORS origin (your frontend URL) |
 | `VITE_API_URL` | frontend | Backend API base URL |

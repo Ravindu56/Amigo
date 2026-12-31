@@ -56,7 +56,8 @@ const JoinMeeting = () => {
       const meeting = await meetingAPI.join(roomId.trim(), passcode.trim());
       streamRef.current?.getTracks().forEach(t => t.stop()); // stop preview
       navigate(`/room/${meeting.roomId}`, {
-        state: { meetingId: meeting.id, title: meeting.title, isHost: false,
+        state: { meetingId: meeting.id, title: meeting.title, isHost: meeting.isHost,
+                 passcode: passcode.trim(),
                  userName: user?.fullName || 'Guest',
                  audio: micOn, video: camOn },
       });

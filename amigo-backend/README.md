@@ -90,11 +90,11 @@ The server acts as a **signaling relay** for WebRTC and handles in-room chat.
 
 | Event | Payload | Description |
 |---|---|---|
-| `join-room` | `(roomId, userName)` | Join a room; server responds with `room-participants` |
-| `offer` | `(offer, targetSocketId, callerName)` | Forward WebRTC offer to a peer |
+| `join-room` | `({ roomId, passcode, clientId }, ack)` | Join a room; server responds with `room-participants` |
+| `offer` | `(offer, targetSocketId)` | Forward WebRTC offer to a peer |
 | `answer` | `(answer, targetSocketId)` | Forward WebRTC answer to a peer |
 | `ice-candidate` | `(candidate, targetSocketId)` | Forward ICE candidate to a peer |
-| `chat-message` | `(message, senderName, roomId)` | Send a chat message to the room |
+| `chat-message` | `(message)` | Send a chat message to the room |
 
 ### Server → Client Events
 
@@ -128,16 +128,21 @@ Fill in the required values:
 
 ```env
 PORT=5000
-DATABASE_URL=postgresql://user:password@localhost:5432/amigo
+NODE_ENV=development
+DB_HOST=localhost
+DB_PORT=5432
+DB_USER=your_postgres_username
+DB_PASSWORD=your_postgres_password
+DB_NAME=amigo_db
+DB_SSL=false
 JWT_SECRET=your_super_secret_key
 FRONTEND_URL=http://localhost:5173
 ```
 
-Run database migrations:
+Create the database (`createdb amigo_db`). The server creates missing tables when it starts.
 
-```bash
-npx knex migrate:latest
-```
+For Supabase, use the **Session pooler** connection values, remove `DB_SSL`, and turn off the
+Data API in the project settings. This app does not use it, and it can expose the tables.
 
 Start the server:
 
