@@ -3,9 +3,6 @@
  *
  * FIX (401 interceptor): if ANY non-auth request returns 401, clear
  * localStorage and redirect to /auth (token expired / missing).
- *
- * FIX (meetingAPI.join): Added join() helper that was called in JoinMeeting.jsx
- * but was missing from this file, causing "meetingAPI.join is not a function".
  */
 
 const BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000';
@@ -70,40 +67,9 @@ export const meetingAPI = {
   end:         (roomId)       => request('PUT',    `/api/meetings/${roomId}/end`),
   delete:      (roomId)       => request('DELETE', `/api/meetings/${roomId}`),
 
-  /**
-   * join(roomId, passcode?)
-   *
-   * FIX: This method was called in JoinMeeting.jsx but was missing from this
-   * file entirely, causing "meetingAPI.join is not a function" at runtime.
-   *
-   * The backend has no dedicated POST /join endpoint. The correct flow is:
-   *   1. GET /api/meetings/:roomId  — verify the room exists
-   *   2. If the meeting has a passcode set, validate it client-side
-   *   3. Return the meeting object so the caller can navigate to /room/:roomId
-   *
-   * @param {string} roomId   - The room ID entered by the user
-   * @param {string} passcode - The passcode entered (can be empty string)
-   * @returns {Promise<Meeting>} the meeting object
-   * @throws if room not found, passcode wrong, or meeting already ended
-   */
-  join: async (roomId, passcode = '') => {
-    // Step 1: fetch the meeting — throws if 404 (room not found)
-    const meeting = await request('GET', `/api/meetings/${roomId}`);
-
-    // Step 2: if the meeting has a passcode, validate it
-    if (meeting.passcode && meeting.passcode.trim() !== '') {
-      if (passcode.trim() !== meeting.passcode.trim()) {
-        throw new Error('Incorrect passcode. Please try again.');
-      }
-    }
-
-    // Step 3: reject if the meeting has already ended
-    if (meeting.status === 'ended') {
-      throw new Error('This meeting has already ended.');
-    }
-
-    return meeting;
-  },
+  // The server checks the passcode. Returns { id, roomId, title, isHost }.
+  join: (roomId, passcode = '') =>
+    request('POST', `/api/meetings/${roomId}/join`, { passcode }),
 };
 
 // ---------------------------------------------------------------------------

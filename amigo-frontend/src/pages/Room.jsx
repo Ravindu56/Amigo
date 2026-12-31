@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { useNavigate, useParams, useLocation } from 'react-router-dom';
+import { useNavigate, useParams, useLocation, Navigate } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import {
   FaMicrophone, FaMicrophoneSlash, FaVideo, FaVideoSlash,
@@ -8,6 +8,7 @@ import {
   FaCircle, FaStop, FaLock,
 } from 'react-icons/fa';
 import { meetingAPI, recordingAPI } from '../services/api';
+import { useAuth } from '../context/AuthContext';
 
 const SOCKET_SERVER = import.meta.env.VITE_SOCKET_SERVER || 'http://localhost:5000';
 const RTC_CONFIG = {
@@ -152,9 +153,21 @@ const PreJoinLobby = ({ title, userName, onJoin, onCancel }) => {
   );
 };
 
-// ── MAIN ROOM ─────────────────────────────────────────────────────────────────
+// ── Entry guard ───────────────────────────────────────────────────────────────
+// A bare /room/:roomId link carries no passcode, so send it through the join page.
 const Room = () => {
+  const { roomId } = useParams();
+  const location   = useLocation();
+  if (!location.state && !loadSession(roomId)) {
+    return <Navigate to="/join" state={{ roomId }} replace />;
+  }
+  return <MeetingRoom key={roomId} />;
+};
+
+// ── MAIN ROOM ─────────────────────────────────────────────────────────────────
+const MeetingRoom = () => {
   const navigate   = useNavigate();
+  const { user }   = useAuth();
   const { roomId } = useParams();
   const location   = useLocation();
 
@@ -163,9 +176,10 @@ const Room = () => {
   const {
     meetingId = null,
     isHost    = false,
-    userName  = 'You',
+    passcode  = '',
     title     = `Room ${roomId}`,
   } = stateOrSession;
+  const userName = stateOrSession.userName || user?.fullName || 'You';
 
   useEffect(() => {
     if (location.state) saveSession(roomId, location.state);
@@ -197,8 +211,8 @@ const Room = () => {
   const recordingStartRef = useRef(null);
   const initAudioRef      = useRef(true);
   const initVideoRef      = useRef(true);
-  const userNameRef       = useRef(userName);
-  useEffect(() => { userNameRef.current = userName; }, [userName]);
+  const screenTrackRef    = useRef(null);
+  const clientIdRef       = useRef(null);
 
   const [peers,           setPeers]           = useState([]);
   const [micOn,           setMicOn]           = useState(true);
@@ -211,6 +225,8 @@ const Room = () => {
   const [newMessage,      setNewMessage]      = useState('');
   const [time,            setTime]            = useState(new Date());
   const [mediaError,      setMediaError]      = useState(null);
+  const [roomError,       setRoomError]       = useState(null);
+  const [reconnecting,    setReconnecting]    = useState(false);
   const [isRecording,     setIsRecording]     = useState(false);
   const [recordingSaving, setRecordingSaving] = useState(false);
   const [endingCall,      setEndingCall]      = useState(false);
@@ -253,7 +269,10 @@ const Room = () => {
     }
     const pc           = new RTCPeerConnection(RTC_CONFIG);
     const remoteStream = new MediaStream();
-    localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+    localStream.getTracks().forEach(track => {
+      const screen = track.kind === 'video' ? screenTrackRef.current : null;
+      pc.addTrack(screen || track, localStream);
+    });
     pc.ontrack = (ev) => {
       ev.streams[0]?.getTracks().forEach(t => {
         if (!remoteStream.getTrackById(t.id)) remoteStream.addTrack(t);
@@ -267,7 +286,8 @@ const Room = () => {
         socketRef.current?.emit('ice-candidate', ev.candidate, peerId);
     };
     pc.onconnectionstatechange = () => {
-      if (['failed', 'disconnected', 'closed'].includes(pc.connectionState))
+      // 'disconnected' is often temporary and can recover without help
+      if (['failed', 'closed'].includes(pc.connectionState))
         removePeer(peerId);
     };
     const resolvedName = peerNamesRef.current.get(peerId) || peerName || 'Participant';
@@ -287,6 +307,13 @@ const Room = () => {
     setPeers(prev => prev.filter(p => p.peerId !== peerId));
   }, []);
 
+  const removeAllPeers = useCallback(() => {
+    pcsRef.current.forEach(({ pc }) => pc.close());
+    pcsRef.current.clear();
+    peerNamesRef.current.clear();
+    setPeers([]);
+  }, []);
+
   // ── Main effect: socket + media ────────────────────────────────────────────
   useEffect(() => {
     if (!joined) return;
@@ -302,8 +329,42 @@ const Room = () => {
     // FIX 1: Sync mySocketIdRef on EVERY connect and reconnect.
     // Previously only set once on first connect — if the socket reconnected
     // the ref became stale and isMine checks always failed.
-    const onConnect = () => { mySocketIdRef.current = socket.id; };
+    let mediaReady = false;
+    let retryTimer = null;
+    clientIdRef.current ??= crypto.randomUUID();
+
+    // Runs on the first connect and on every reconnect. A reconnected socket has
+    // a new ID and is in no room, so join again and rebuild every peer.
+    const joinRoom = () => {
+      if (isCleanedUp.current || !mediaReady || !socket.connected) return;
+      removeAllPeers();
+      const joiningAs = socket.id;
+      socket.emit('join-room', { roomId, passcode, clientId: clientIdRef.current }, (res) => {
+        if (isCleanedUp.current || socket.id !== joiningAs) return;
+        if (res.ok) { setReconnecting(false); return; }
+        if (res.retry) { retryTimer = setTimeout(joinRoom, 3000); return; }
+        clearSession(roomId);
+        setRoomError(res.message);
+        socket.disconnect();
+        myStreamRef.current?.getTracks().forEach(t => t.stop());
+        screenTrackRef.current?.stop();
+      });
+    };
+
+    const onConnect = () => { mySocketIdRef.current = socket.id; joinRoom(); };
     socket.on('connect', onConnect);
+    socket.on('disconnect', () => { if (!isCleanedUp.current) setReconnecting(true); });
+    socket.on('connect_error', (err) => {
+      if (isCleanedUp.current) return;
+      if (err.message === 'unauthorized') {
+        setRoomError('Your session has expired. Please sign in again.');
+        myStreamRef.current?.getTracks().forEach(t => t.stop());
+        screenTrackRef.current?.stop();
+        return;
+      }
+      // Socket.IO retries network errors itself, but not a refusal by the server
+      if (!socket.active) retryTimer = setTimeout(() => socket.connect(), 3000);
+    });
 
     // FIX 2: Register chat-message listener HERE, immediately after socket
     // creation — NOT inside getUserMedia().then().
@@ -351,7 +412,7 @@ const Room = () => {
             try {
               const offer = await pc.createOffer();
               await pc.setLocalDescription(offer);
-              socket.emit('offer', pc.localDescription, socketId, userNameRef.current);
+              socket.emit('offer', pc.localDescription, socketId);
             } catch (err) { console.warn('offer failed:', err); }
           }
         });
@@ -386,9 +447,10 @@ const Room = () => {
 
         socket.on('user-disconnected', (socketId) => removePeer(socketId));
 
-        socket.emit('join-room', roomId, userNameRef.current);
-
         if (audioTrack && !initAudioRef.current) audioTrack.enabled = false;
+
+        mediaReady = true;
+        joinRoom();
       })
       .catch(err => setMediaError(
         err.name === 'NotAllowedError'
@@ -398,9 +460,11 @@ const Room = () => {
 
     return () => {
       isCleanedUp.current = true;
+      clearTimeout(retryTimer);
       socket.off('connect', onConnect);
       socket.off('chat-message', onChatMessage);
       myStreamRef.current?.getTracks().forEach(t => t.stop());
+      screenTrackRef.current?.stop();
       pcsRef.current.forEach(({ pc }) => { try { pc.close(); } catch (_) {} });
       pcsRef.current.clear();
       peerNamesRef.current.clear();
@@ -425,6 +489,8 @@ const Room = () => {
   }, []);
 
   const stopScreenShare = useCallback(() => {
+    screenTrackRef.current?.stop();
+    screenTrackRef.current = null;
     const cam = myStreamRef.current?.getVideoTracks()[0];
     pcsRef.current.forEach(({ pc }) => {
       const s = pc.getSenders().find(s => s.track?.kind === 'video');
@@ -439,6 +505,7 @@ const Room = () => {
     try {
       const ss    = await navigator.mediaDevices.getDisplayMedia({ video: true });
       const track = ss.getVideoTracks()[0];
+      screenTrackRef.current = track;
       pcsRef.current.forEach(({ pc }) => {
         const s = pc.getSenders().find(s => s.track?.kind === 'video');
         if (s) s.replaceTrack(track).catch(console.warn);
@@ -501,9 +568,10 @@ const Room = () => {
     e.preventDefault();
     const t = newMessage.trim();
     if (!t) return;
-    socketRef.current?.emit('chat-message', t, userNameRef.current, roomId);
+    if (!socketRef.current?.connected) return; // keep the text until reconnected
+    socketRef.current.emit('chat-message', t);
     setNewMessage('');
-  }, [newMessage, roomId]);
+  }, [newMessage]);
 
   const toggleFullscreen = useCallback(() => {
     if (!document.fullscreenElement) {
@@ -538,6 +606,19 @@ const Room = () => {
     );
   }
 
+  if (roomError) {
+    return (
+      <div className="fixed inset-0 bg-charcoal-950 flex items-center justify-center p-6">
+        <div className="bg-charcoal-800 rounded-2xl p-8 max-w-md w-full text-center space-y-4">
+          <FaLock className="text-5xl text-red-500 mx-auto" />
+          <h2 className="text-xl font-bold text-white">Cannot Join Meeting</h2>
+          <p className="text-beige-300 text-sm">{roomError}</p>
+          <button onClick={() => navigate('/join', { state: { roomId } })} className="btn-primary w-full py-3">Back to Join Page</button>
+        </div>
+      </div>
+    );
+  }
+
   if (mediaError) {
     return (
       <div className="fixed inset-0 bg-charcoal-950 flex items-center justify-center p-6">
@@ -569,6 +650,7 @@ const Room = () => {
               <FaCircle className="text-[8px]" /> REC {elapsed}
             </span>
           )}
+          {reconnecting && <span className="text-xs text-amber-400 animate-pulse">Reconnecting…</span>}
           {recordingSaving && <span className="text-xs text-amber-400">Saving…</span>}
           {recordingError  && <span className="text-xs text-red-400">{recordingError}</span>}
           <span className="text-beige-400 text-xs">

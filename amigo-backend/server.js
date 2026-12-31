@@ -11,6 +11,7 @@ const authRoutes      = require('./api/routes/authRoutes');
 const meetingRoutes   = require('./api/routes/meetingRoutes');
 const recordingRoutes = require('./api/routes/recordingRoutes');
 const teamRoutes      = require('./api/routes/teamRoutes');
+const attachSignaling = require('./sockets/signaling');
 
 // ── App Init ──────────────────────────────────────────────────────────────
 const app    = express();
@@ -55,63 +56,15 @@ const io = new Server(server, {
     methods: ['GET', 'POST', 'OPTIONS'],
     credentials: true,
   },
+  // CORS does not cover WebSocket upgrades. Without this check any website
+  // could open a socket using a visitor's login cookie.
+  allowRequest: (req, callback) => {
+    const { origin } = req.headers;
+    callback(null, !origin || allowedOrigins.includes(origin));
+  },
 });
 
-// rooms: { roomId: { socketId: { socketId, userName } } }
-const rooms = {};
-
-io.on('connection', (socket) => {
-  console.log(`⚡ New connection: ${socket.id}`);
-
-  socket.on('join-room', (roomId, userName) => {
-    socket.join(roomId);
-
-    if (!rooms[roomId]) rooms[roomId] = {};
-    rooms[roomId][socket.id] = { socketId: socket.id, userName };
-
-    const others = Object.values(rooms[roomId]).filter(u => u.socketId !== socket.id);
-    console.log(`✅ ${userName} [${socket.id}] joined [${roomId}] — ${Object.keys(rooms[roomId]).length} user(s)`);
-
-    // Tell the NEW joiner about everyone already in the room
-    socket.emit('room-participants', others);
-
-    // Tell EXISTING peers a new user joined (send new user's socketId + name)
-    socket.to(roomId).emit('user-connected', socket.id, userName);
-  });
-
-  // Relay offer: sender sends { offer, targetSocketId, callerName }
-  // Server forwards to target with sender's socket.id so target can reply
-  socket.on('offer', (offer, targetSocketId, callerName) => {
-    io.to(targetSocketId).emit('offer', offer, socket.id, callerName);
-  });
-
-  socket.on('answer', (answer, targetSocketId) => {
-    io.to(targetSocketId).emit('answer', answer, socket.id);
-  });
-
-  socket.on('ice-candidate', (candidate, targetSocketId) => {
-    io.to(targetSocketId).emit('ice-candidate', candidate, socket.id);
-  });
-
-  socket.on('chat-message', (message, senderName, roomId) => {
-    io.in(roomId).emit('chat-message', message, senderName, socket.id);
-  });
-
-  socket.on('disconnect', () => {
-    console.log(`❌ Disconnected: ${socket.id}`);
-    // Find which room this socket was in and notify peers
-    for (const roomId of Object.keys(rooms)) {
-      if (rooms[roomId][socket.id]) {
-        const { userName } = rooms[roomId][socket.id];
-        delete rooms[roomId][socket.id];
-        console.log(`❌ ${userName} left room [${roomId}]`);
-        io.to(roomId).emit('user-disconnected', socket.id);
-        if (Object.keys(rooms[roomId]).length === 0) delete rooms[roomId];
-        break;
-      }
-    }
-  });
-});
+attachSignaling(io);
 
 // ── Database sync + Server start ──────────────────────────────────────────
 db.sequelize.sync({ alter: true })

@@ -3,6 +3,7 @@ const db = require('../models');
 const Meeting = db.meetings;
 const User    = db.users;
 const { Op }  = db.Sequelize;
+const { checkMeetingAccess } = require('../../utils/meetingAccess');
 
 // Helper: generate a readable 9-digit room ID e.g. "844-922-101"
 const generateRoomId = () => {
@@ -93,7 +94,25 @@ exports.getMeetingByRoomId = async (req, res) => {
       include: [{ model: User, as: 'host', attributes: ['id', 'fullName', 'avatar'] }],
     });
     if (!meeting) return res.status(404).json({ message: 'Meeting not found' });
-    res.json(meeting);
+
+    // Only the host may see the passcode
+    const { passcode, ...details } = meeting.toJSON();
+    const isHost = meeting.hostId === req.user.id;
+    res.json({ ...details, hasPasscode: Boolean(passcode), ...(isHost && { passcode }) });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+// ── 4b. JOIN ──────────────────────────────────────────────────────────────
+// POST /api/meetings/:roomId/join
+exports.joinMeeting = async (req, res) => {
+  try {
+    const access = await checkMeetingAccess(req.user, req.params.roomId, req.body?.passcode);
+    if (!access.ok) return res.status(access.status).json({ message: access.message });
+
+    const { id, roomId, title } = access.meeting;
+    res.json({ id, roomId, title, isHost: access.isHost });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
